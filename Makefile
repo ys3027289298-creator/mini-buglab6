@@ -29,9 +29,37 @@ build/$(MODE)/test_%: tests/test_%.c $(OBJS) | build/$(MODE)
 run: all
 	@for t in $(TESTS); do echo "== $$t"; ./$$t; echo "exit=$$?"; done
 
+# ---- iosub 验收标准 5：延迟闸门（必须 -O2 无插桩构建） ----
+BENCH_IOSUB := build/bench_iosub
+bench-iosub: $(BENCH_IOSUB)
+	./$(BENCH_IOSUB)
+
+$(BENCH_IOSUB): tests/bench_iosub.c src/iosub.c include/iosub.h | build/$(MODE)
+	$(CC) -O2 -DNDEBUG -D_POSIX_C_SOURCE=200809L -std=c11 -Wall -Wextra -Iinclude \
+		tests/bench_iosub.c src/iosub.c -o $@
+
+# ---- 服务端读写路径使用的 C 异步提交队列（Python ctypes 加载） ----
+LIBIOSUB := build/libiosub.so
+libiosub: $(LIBIOSUB)
+
+$(LIBIOSUB): src/iosub.c include/iosub.h | build/$(MODE)
+	$(CC) -O2 -fPIC -DNDEBUG -D_POSIX_C_SOURCE=200809L -std=c11 -Wall -Wextra -Iinclude \
+		-shared src/iosub.c -o $@
+
+# ---- 服务端：HTTP 接口 + SQLite 请求表 + 前端进度页 ----
+server: libiosub
+	python3 server/server.py --host 127.0.0.1 --port $${PORT:-18080} --cap $${IOQ_CAP:-64}
+
+e2e-iosub: libiosub
+	python3 server/e2e_check.py
+
+# ---- 一键验收：ASan 八条验收测试 + O2 纳秒闸门 + 编译期容量覆盖 + 服务端 E2E ----
+verify-iosub:
+	bash scripts/verify_iosub.sh
+
 clean:
-	rm -rf build
+	rm -rf build server/data
 
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run clean bench-iosub libiosub server e2e-iosub verify-iosub
