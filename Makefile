@@ -1,4 +1,7 @@
 CC ?= gcc
+# 性能门槛（单次查询 <=50ns）需要优化构建：make MODE=rel 用 -O2。
+# 默认仍建 asan 做正确性与内存安全检查；OPT=0 可做无优化对照。
+OPT ?= 2
 BASE ?= -D_POSIX_C_SOURCE=200809L -std=c11 -Wall -Wextra -Iinclude -g -MMD
 MODE ?= asan
 ifeq ($(MODE),asan)
@@ -8,7 +11,7 @@ SAN := -fsanitize=thread
 else
 SAN :=
 endif
-CFLAGS := $(BASE) $(SAN)
+CFLAGS := $(BASE) -O$(OPT) $(SAN)
 LDFLAGS := $(SAN)
 
 SRCS := $(wildcard src/*.c)
