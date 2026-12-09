@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iosub 异步提交队列 · 请求进度台</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --card: #ffffff; --ink: #1f2733; --muted: #6b7686;
+    --line: #e3e8f0; --brand: #2563eb; --brand-soft: #e8efff;
+    --ok: #15803d; --ok-soft: #e7f6ec; --warn: #b45309; --warn-soft: #fdf1e2;
+    --err: #b91c1c; --err-soft: #fdecec; --run: #0e7490; --run-soft: #e0f2fe;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+        font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { background: linear-gradient(120deg, #1e3a8a, #2563eb); color: #fff; padding: 20px 28px; }
+  header h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; opacity: .85; font-size: 13px; }
+  main { max-width: 1180px; margin: 22px auto; padding: 0 20px 60px; }
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 18px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 24px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .stat .v small { font-size: 12px; font-weight: 500; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 18px; }
+  .card h2 { margin: 0 0 14px; font-size: 15px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line);
+    border-radius: 8px; font: inherit; color: var(--ink); background: #fbfcfe; }
+  textarea { resize: vertical; min-height: 64px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 14px; font: inherit; font-weight: 600; }
+  .primary { background: var(--brand); color: #fff; width: 100%; margin-top: 14px; }
+  .primary:hover { background: #1d4ed8; }
+  .ghost { background: var(--brand-soft); color: var(--brand); }
+  .ghost:hover { background: #d8e5ff; }
+  .danger { background: var(--err-soft); color: var(--err); }
+  .okbtn { background: var(--ok-soft); color: var(--ok); }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .banner { border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; display: none; }
+  .banner.show { display: block; }
+  .banner.info { background: var(--brand-soft); color: #1e40af; }
+  .banner.good { background: var(--ok-soft); color: var(--ok); }
+  .banner.bad { background: var(--err-soft); color: var(--err); }
+  .req { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .req-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; }
+  .rid { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .seq { font-family: ui-monospace, monospace; background: #eef2f8; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+  .op { font-size: 12px; font-weight: 700; border-radius: 6px; padding: 2px 8px; }
+  .op.write { background: #fff7ed; color: #c2410c; }
+  .op.read { background: #ecfeff; color: #0e7490; }
+  .key { font-weight: 600; font-size: 13px; word-break: break-all; }
+  .spacer { flex: 1; }
+  .badge { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 11px; white-space: nowrap; }
+  .badge.completed { background: var(--ok-soft); color: var(--ok); }
+  .badge.queued, .badge.persisted { background: var(--brand-soft); color: var(--brand); }
+  .badge.executing { background: var(--run-soft); color: var(--run); }
+  .badge.rejected, .badge.failed { background: var(--err-soft); color: var(--err); }
+  .meta { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+  .stepper { display: flex; align-items: center; margin: 12px 0 4px; }
+  .step { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .dot { width: 20px; height: 20px; border-radius: 50%; background: #e6eaf2; color: #8a94a6;
+         display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .step.done .dot { background: var(--ok); color: #fff; }
+  .step.done { color: var(--ok); }
+  .step.active .dot { background: var(--run); color: #fff; animation: pulse 1s infinite; }
+  .step.active { color: var(--run); font-weight: 700; }
+  .step.error .dot { background: var(--err); color: #fff; }
+  .step.error { color: var(--err); font-weight: 700; }
+  .bar { flex: 1; height: 2px; background: var(--line); margin: 0 8px; min-width: 14px; }
+  .bar.done { background: var(--ok); }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(14,116,144,.45);} 50% { box-shadow: 0 0 0 6px rgba(14,116,144,0);} }
+  .events { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; display: none; }
+  .events.open { display: block; }
+  .ev { font-size: 12px; color: var(--muted); padding: 2px 0; display: flex; gap: 8px; }
+  .ev .t { font-family: ui-monospace, monospace; color: #9aa4b5; }
+  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+  .pause-flag { display: none; background: var(--warn-soft); color: var(--warn); font-size: 12px;
+    border-radius: 8px; padding: 6px 10px; margin-bottom: 12px; font-weight: 600; }
+  .pause-flag.show { display: block; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(3,1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>iosub 异步提交队列 · 请求进度台</h1>
+  <p>服务端读写路径经 C 有界队列（ioq_submit / ioq_complete）调度；请求状态落 SQLite <code>requests</code> 表，本页按接口实时显示每个请求走到哪一步。</p>
+</header>
+<main>
+  <div class="stats" id="stats">
+    <div class="stat"><div class="k">队列容量</div><div class="v" id="s-cap">–</div></div>
+    <div class="stat"><div class="k">当前在队</div><div class="v" id="s-depth">–</div></div>
+    <div class="stat"><div class="k">累计接受</div><div class="v" id="s-acc">–</div></div>
+    <div class="stat"><div class="k">累计拒绝</div><div class="v" id="s-rej">–</div></div>
+    <div class="stat"><div class="k">队列完成</div><div class="v" id="s-done">–</div></div>
+    <div class="stat"><div class="k">请求表总数</div><div class="v" id="s-total">–</div></div>
+  </div>
+
+  <div class="pause-flag" id="pause-flag">⏸ 消费端已冻结：提交将只进队列不被完成，用于复现“20 提交 / 容量 8 → 12 条被拒”。</div>
+  <div class="banner" id="banner"></div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>提交一个读写请求</h2>
+        <label>操作类型</label>
+        <div class="row">
+          <select id="op">
+            <option value="write">write（写）</option>
+            <option value="read">read（读）</option>
+          </select>
+        </div>
+        <label>Key（读写存储键）</label>
+        <input id="key" value="demo/hello" placeholder="例如 demo/hello">
+        <label>负载内容（write 时写入）</label>
+        <textarea id="payload">hello iosub：提交不超过 40ns，完成不超过 35ns</textarea>
+        <button class="primary" id="submit-btn">提交到异步队列</button>
+
+        <label style="margin-top:18px">压测与队列控制</label>
+        <div class="btns">
+          <button class="ghost" id="burst-btn">突发 20 条（冻结消费）</button>
+          <button class="danger" id="freeze-btn">冻结消费</button>
+          <button class="okbtn" id="resume-btn">恢复消费</button>
+        </div>
+        <div class="hint">“突发 20 条”会先冻结 worker 再连提 20 条并立即恢复。服务以 <code>IOQ_CAP=8</code> 启动时，结果必为 <b>接受 8 / 拒绝 12</b>（验收第 8 条）；默认容量 64 时全部接受、由 worker 逐条完成。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>每个请求的进度（点击卡片查看阶段轨迹）</h2>
+      <div id="requests"><div class="empty">加载中…</div></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const STEPS = [
+  {key:'recv',     label:'接收'},
+  {key:'db',       label:'落库'},
+  {key:'queue',    label:'入队'},
+  {key:'exec',     label:'执行读写'},
+  {key:'done',     label:'完成'},
+];
+// stage -> 已完成到第几步（0..5），以及当前出错的步骤
+function stepState(stage) {
+  switch (stage) {
+    case 'received':   return {done: 0, active: 1, error: -1};
+    case 'persisted':  return {done: 2, active: 2, error: -1};
+    case 'queued':     return {done: 3, active: 3, error: -1};
+    case 'executing':  return {done: 4, active: 4, error: -1};
+    case 'completed':  return {done: 5, active: -1, error: -1};
+    case 'rejected':   return {done: 2, active: -1, error: 2}; // 卡在“入队”
+    case 'failed':     return {done: 4, active: -1, error: 3}; // 卡在“执行”
+    default:           return {done: 0, active: 0, error: -1};
+  }
+}
+const BADGE = {completed:['completed','已完成'], queued:['queued','排队中'],
+  persisted:['persisted','已落库'], executing:['executing','执行中'],
+  rejected:['rejected','已拒绝(队列满)'], failed:['failed','失败'], received:['persisted','已接收']};
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw Object.assign(new Error((j && j.error) || ('HTTP ' + r.status)), {status:r.status, body:j});
+  return j;
+}
+function banner(msg, kind) {
+  const b = document.getElementById('banner');
+  b.className = 'banner show ' + (kind || 'info');
+  b.textContent = msg;
+  if (kind !== 'bad') setTimeout(() => { b.className = 'banner'; }, 6000);
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function renderStepper(stage) {
+  const st = stepState(stage);
+  let html = '<div class="stepper">';
+  STEPS.forEach((s, i) => {
+    let cls = 'step'; let inner = String(i + 1);
+    if (i < st.done) { cls += ' done'; inner = '✓'; }
+    if (i === st.active && st.error < 0) cls += ' active';
+    if (i === st.error) { cls += ' error'; inner = '✕'; }
+    html += `<span class="${cls}"><span class="dot">${inner}</span>${s.label}</span>`;
+    if (i < STEPS.length - 1) html += `<span class="bar ${i < st.done ? 'done' : ''}"></span>`;
+  });
+  return html + '</div>';
+}
+
+async function loadStats() {
+  try {
+    const s = await api('/api/stats');
+    document.getElementById('s-cap').textContent = s.cap;
+    document.getElementById('s-depth').textContent = s.depth;
+    document.getElementById('s-acc').textContent = s.queue.accepted;
+    document.getElementById('s-rej').textContent = s.queue.rejected;
+    document.getElementById('s-done').textContent = s.queue.completed;
+    document.getElementById('s-total').textContent = s.requests.total || 0;
+    document.getElementById('pause-flag').classList.toggle('show', !!s.worker_paused);
+  } catch (e) { /* 轮询下一拍重试 */ }
+}
+
+async function loadRequests() {
+  let data;
+  try { data = await api('/api/requests?limit=100'); } catch (e) { return; }
+  const box = document.getElementById('requests');
+  if (!data.requests.length) { box.innerHTML = '<div class="empty">还没有请求，提交一条试试。</div>'; return; }
+  box.innerHTML = data.requests.map(r => {
+    const [bc, bl] = BADGE[r.status] || [r.status, r.status];
+    const detail = r.error ? `<div class="meta" style="color:var(--err)">✕ ${esc(r.error)}</div>`
+      : (r.result ? `<div class="meta">${esc(r.result)}</div>` : '');
+    return `<div class="req" data-id="${r.id}">
+      <div class="req-head" data-toggle="${r.id}">
+        <span class="op ${r.op}">${r.op === 'write' ? 'WRITE' : 'READ'}</span>
+        <span class="key">${esc(r.key)}</span>
+        <span class="seq">#${r.seq ?? '–'}</span>
+        <span class="rid">${esc(r.id.slice(0, 8))}</span>
+        <span class="spacer"></span>
+        <span class="badge ${bc}">${bl}</span>
+      </div>
+      ${renderStepper(r.stage)}
+      ${detail}
+      <div class="meta">创建 ${esc(r.created_at)} · 更新 ${esc(r.updated_at)} · 点击查看阶段轨迹</div>
+      <div class="events" id="ev-${r.id}"></div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', () => toggleEvents(el.dataset.toggle)));
+}
+
+async function toggleEvents(id) {
+  const ev = document.getElementById('ev-' + id);
+  if (ev.classList.contains('open')) { ev.classList.remove('open'); return; }
+  ev.classList.add('open');
+  if (!ev.dataset.loaded) {
+    ev.innerHTML = '<div class="ev">加载轨迹…</div>';
+    try {
+      const d = await api('/api/requests/' + id);
+      ev.innerHTML = d.events.map(e =>
+        `<div class="ev"><span class="t">${esc(e.at)}</span><span><b>${esc(e.stage)}</b> — ${esc(e.note || '')}</span></div>`
+      ).join('') || '<div class="ev">无事件</div>';
+      ev.dataset.loaded = '1';
+    } catch (e) { ev.innerHTML = `<div class="ev" style="color:var(--err)">轨迹加载失败：${esc(e.message)}</div>`; }
+  }
+}
+
+document.getElementById('submit-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('submit-btn');
+  btn.disabled = true; btn.textContent = '提交中…';
+  try {
+    const body = { op: document.getElementById('op').value,
+                   key: document.getElementById('key').value.trim(),
+                   payload: document.getElementById('payload').value };
+    const r = await api('/api/requests', { method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+    banner(`已提交：${r.op} ${r.key}（seq=${r.seq}），等待 worker 完成`, 'info');
+    loadRequests(); loadStats();
+  } catch (e) {
+    if (e.status === 429) banner('队列已满，提交被拒绝（服务端返回 429，请求已记为 rejected）', 'bad');
+    else banner('提交失败：' + e.message, 'bad');
+  } finally { btn.disabled = false; btn.textContent = '提交到异步队列'; }
+});
+
+document.getElementById('freeze-btn').addEventListener('click', async () => {
+  await api('/api/admin/freeze', {method:'POST'}); banner('消费端已冻结', 'info'); loadStats();
+});
+document.getElementById('resume-btn').addEventListener('click', async () => {
+  await api('/api/admin/resume', {method:'POST'}); banner('消费端已恢复，积压条目将逐条完成', 'good'); loadStats();
+});
+document.getElementById('burst-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('burst-btn'); btn.disabled = true;
+  try {
+    await api('/api/admin/freeze', {method:'POST'});
+    const r = await api('/api/burst', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ n: 20, key_prefix: 'ui-burst' }) });
+    await api('/api/admin/resume', {method:'POST'});
+    const kind = r.rejected === 12 && r.accepted === 8 ? 'good' : (r.rejected > 0 ? 'bad' : 'info');
+    banner(`突发 20 条 / 容量 ${r.cap}：接受 ${r.accepted} 条，拒绝 ${r.rejected} 条。` +
+           (r.rejected === 12 ? ' 与验收第 8 条（cap=8 时被拒 12）完全一致。'
+                              : ' 提示：以 IOQ_CAP=8 启动服务可复现 8 成 12 拒。'), kind);
+    loadRequests(); loadStats();
+  } catch (e) {
+    banner('突发压测失败：' + e.message, 'bad');
+    try { await api('/api/admin/resume', {method:'POST'}); } catch (_) {}
+  } finally { btn.disabled = false; }
+});
+
+loadStats(); loadRequests();
+setInterval(loadStats, 1000);
+setInterval(loadRequests, 1000);
+</script>
+</body>
+</html>
